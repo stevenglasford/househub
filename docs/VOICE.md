@@ -167,9 +167,25 @@ unreachable is worse than one that says nothing, because you stop checking.
 
 ---
 
-# Part 2 — what Steven needs to build on the server
+# Part 2 — the server half ✅ *(built)*
 
-The client half is done and is on `feat/timers`:
+**This is now implemented.** It was the one thing the timers branch shipped
+without, and for a while the client called `/home/voice` on a server that had no
+such route — `loadVoiceLink()` swallows every error, so wake-word voice was
+simply always absent and nothing said why.
+
+What exists now, as specified below:
+
+- `server/src/db/migrations/014_ha_voice.sql` — `voice_token_enc` and
+  `voice_enabled` on `household_home_assistant`, `voice_enabled` on `displays`
+- `server/src/routes/home.js` — `GET /voice` on both the member and display
+  routers, rate-limited and audited, with authorisation decided before
+  configuration is consulted
+- `server/src/routes/displays.js` — the per-display grant, off by default
+- `HomeAssistantPanel.jsx` — the Voice block; `DisplaysPanel.jsx` — give and
+  take away voice per screen
+
+The client half was already done:
 
 - `web/src/lib/ha-voice.js` — the WebSocket subscription, with the auth
   handshake, per-display targeting and reconnect backoff

@@ -53,7 +53,8 @@ const controlSchema = z.object({
  */
 async function connectionFor(householdId) {
   const { rows } = await q(
-    `SELECT url_enc, token_enc, dashboard_enc, entities, control_enabled
+    `SELECT url_enc, token_enc, dashboard_enc, entities, control_enabled,
+            voice_token_enc, voice_enabled
        FROM household_home_assistant WHERE household_id = $1`,
     [householdId]
   );
@@ -65,6 +66,16 @@ async function connectionFor(householdId) {
       dashboard: rows[0].dashboard_enc ? openText("haDashboard", rows[0].dashboard_enc, householdId) : null,
       entities: rows[0].entities || [],
       controlEnabled: rows[0].control_enabled,
+      // The voice token is opened separately and tolerated as null: a household
+      // that never set up wake-word voice is the ordinary case, and must not
+      // break the Home tab for everybody else.
+      voiceToken: rows[0].voice_token_enc
+        ? (() => {
+            try { return openText("haVoiceToken", rows[0].voice_token_enc, householdId); }
+            catch { return null; }
+          })()
+        : null,
+      voiceEnabled: rows[0].voice_enabled,
     };
   } catch {
     // Sealed under a server key that no longer opens it. Treat as unconfigured
@@ -83,7 +94,8 @@ const required = (conn) => {
 /** Whether it is connected, and what the household chose to show. */
 memberRouter.get("/", requireAuth, loadHousehold(), wrap(async (req, res) => {
   const { rows } = await q(
-    `SELECT entities, control_enabled, last_ok_at, last_error, dashboard_enc, url_enc
+    `SELECT entities, control_enabled, last_ok_at, last_error, dashboard_enc, url_enc,
+            (voice_token_enc IS NOT NULL) AS has_voice_token, voice_enabled
        FROM household_home_assistant WHERE household_id = $1`,
     [req.household.id]
   );
@@ -99,6 +111,11 @@ memberRouter.get("/", requireAuth, loadHousehold(), wrap(async (req, res) => {
       : null,
     entities: rows[0].entities || [],
     controlEnabled: rows[0].control_enabled,
+    // Whether a voice token exists, never the token itself -- the same rule as
+    // the main one. "Set up but switched off" and "never set up" are different
+    // states and Settings shows them differently.
+    voiceConfigured: rows[0].has_voice_token,
+    voiceEnabled: rows[0].voice_enabled,
     lastOkAt: rows[0].last_ok_at,
     lastError: rows[0].last_error,
     memberOnlyDomains: ha.MEMBER_ONLY_DOMAINS,
@@ -144,6 +161,10 @@ memberRouter.put("/",
       dashboardUrl: z.string().url().max(500).nullable().optional(),
       entities: z.array(z.string().max(120)).max(200).optional(),
       controlEnabled: z.boolean().optional(),
+      // The `HouseHub Voice` user's token. Null clears it; omitted leaves it
+      // alone, so nobody has to paste it again to tick a checkbox.
+      voiceToken: z.string().min(20).max(4000).nullable().optional(),
+      voiceEnabled: z.boolean().optional(),
     }), req.body);
 
     const url = body.url.trim();
@@ -161,17 +182,50 @@ memberRouter.put("/",
       throw badRequest(`Could not connect: ${err.message}`);
     }
 
+    // The voice token is a separate credential and gets the same treatment: a
+    // saved-but-broken one is worse than none, because Settings would show
+    // voice as on while every display silently failed to connect.
+    const voiceToken = body.voiceToken === null ? null : body.voiceToken?.trim();
+    if (voiceToken) {
+      try {
+        await ha.testConnection({ url, token: voiceToken });
+      } catch (err) {
+        throw badRequest(`Could not connect with the voice token: ${err.message}`);
+      }
+    }
+
+    // Turning voice on without a token to hand out would leave every display
+    // asking for a credential that is not there.
+    const willHaveVoiceToken = voiceToken !== null
+      && (voiceToken || existing?.voiceToken);
+    if (body.voiceEnabled && !willHaveVoiceToken) {
+      throw badRequest("A HouseHub Voice access token is needed before voice can be switched on");
+    }
+
     await q(
       `INSERT INTO household_home_assistant
          (household_id, url_enc, token_enc, dashboard_enc, entities, control_enabled,
+          voice_token_enc, voice_enabled,
           configured_by, last_ok_at, last_error, updated_at)
-       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7, now(), NULL, now())
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,COALESCE($8::boolean, FALSE),$9, now(), NULL, now())
        ON CONFLICT (household_id) DO UPDATE SET
          url_enc        = EXCLUDED.url_enc,
          token_enc      = EXCLUDED.token_enc,
          dashboard_enc  = COALESCE(EXCLUDED.dashboard_enc, household_home_assistant.dashboard_enc),
          entities       = COALESCE(EXCLUDED.entities, household_home_assistant.entities),
          control_enabled = EXCLUDED.control_enabled,
+         -- $7 is null both when the token is being cleared and when it was
+         -- simply not sent, so the clear is signalled separately rather than
+         -- inferred from a null.
+         voice_token_enc = CASE WHEN $10::boolean THEN NULL
+                                ELSE COALESCE(EXCLUDED.voice_token_enc,
+                                              household_home_assistant.voice_token_enc) END,
+         -- Unlike control_enabled, an omitted voiceEnabled preserves rather
+         -- than resets. This switch decides whether a house-controlling
+         -- credential is handed to browsers; a partial save from the entity
+         -- picker has no business changing it in either direction.
+         voice_enabled  = CASE WHEN $10::boolean THEN FALSE
+                               ELSE COALESCE($8::boolean, household_home_assistant.voice_enabled) END,
          configured_by  = EXCLUDED.configured_by,
          last_ok_at     = now(), last_error = NULL, updated_at = now()`,
       [
@@ -181,14 +235,22 @@ memberRouter.put("/",
         body.dashboardUrl ? seal("haDashboard", body.dashboardUrl, req.household.id) : null,
         body.entities ? JSON.stringify(body.entities) : null,
         body.controlEnabled ?? false,
+        voiceToken ? seal("haVoiceToken", voiceToken, req.household.id) : null,
+        body.voiceEnabled ?? null,
         req.user.id,
+        body.voiceToken === null,
       ]
     );
     ha.invalidate(req.household.id);
 
     await audit("ha_configured", {
       householdId: req.household.id, actorUserId: req.user.id,
-      meta: { entities: body.entities?.length ?? null, control: body.controlEnabled ?? false },
+      meta: {
+        entities: body.entities?.length ?? null,
+        control: body.controlEnabled ?? false,
+        voice: body.voiceEnabled ?? null,
+        voiceTokenChanged: body.voiceToken !== undefined,
+      },
     });
     res.json({ ok: true });
   })
@@ -204,6 +266,76 @@ memberRouter.delete("/",
       ok: true,
       note: "The access token has been deleted from this server. Revoke it in Home Assistant too.",
     });
+  })
+);
+
+/* ------------------------------------------------------------ voice ------ */
+
+/**
+ * Hand out the Home Assistant voice credential, and nothing else.
+ *
+ * This endpoint exists so a display's browser can subscribe to Home Assistant
+ * *directly* for wake-word commands. The server is not in that path and must
+ * never be: it holds ciphertext and no key, so a transcript arriving here would
+ * be the household's own words, in the clear, on the one machine the whole
+ * design exists to keep them off.
+ *
+ * So there is deliberately no POST. Nothing here accepts spoken text, and
+ * nothing here proxies it. The moment this file grows an endpoint that takes a
+ * transcript, it has an endpoint that takes household content in the clear.
+ *
+ * 404 rather than an error when voice is off or unconfigured: `loadVoiceLink()`
+ * resolves null on any failure, so a household that never set this up simply
+ * has no wake-word voice instead of an error about a feature nobody mentioned.
+ */
+function voiceLink(conn) {
+  if (!conn.voiceEnabled) return null;
+  if (!conn.voiceToken) return null;
+  return { url: conn.url, token: conn.voiceToken, enabled: true };
+}
+
+memberRouter.get("/voice",
+  requireAuth, loadHousehold(),
+  limit("ha-voice", { capacity: 30, perSecond: 0.5 }),
+  wrap(async (req, res) => {
+    const conn = await connectionFor(req.household.id);
+    const link = conn && voiceLink(conn);
+    if (!link) throw notFound("Wake-word voice is not set up for this household");
+
+    // A token leaving this server is a line in the log, the same as unlocking
+    // something would be. It is a house-controlling credential either way.
+    await audit("ha_voice_issued", {
+      householdId: req.household.id, actorUserId: req.user.id,
+      meta: { via: "member" },
+    });
+    res.json(link);
+  })
+);
+
+displayRouter.get("/voice",
+  limit("display-ha-voice", { capacity: 30, perSecond: 0.5 }),
+  wrap(async (req, res) => {
+    // Authorisation first, before configuration is consulted -- otherwise "this
+    // screen may not listen" quietly becomes "voice is not set up" on a
+    // household that has not configured it, and the per-display grant looks
+    // like it is working while never being reached.
+    //
+    // This grant is the whole mitigation. Home Assistant has no scoped tokens,
+    // so the credential handed over here can control the entire instance; the
+    // only real control is which screens get one, and that is off by default.
+    if (!req.display.voice_enabled) {
+      throw forbidden("This display has not been given wake-word voice");
+    }
+
+    const conn = await connectionFor(req.display.household_id);
+    const link = conn && voiceLink(conn);
+    if (!link) throw notFound("Wake-word voice is not set up for this household");
+
+    await audit("ha_voice_issued", {
+      householdId: req.display.household_id,
+      meta: { via: "display", display: req.display.name },
+    });
+    res.json(link);
   })
 );
 

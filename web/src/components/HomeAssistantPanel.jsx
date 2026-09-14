@@ -27,6 +27,8 @@ export default function HomeAssistantPanel({ theme: T }) {
   const [token, setToken] = useState("");
   const [dashboardUrl, setDashboardUrl] = useState("");
   const [controlEnabled, setControlEnabled] = useState(false);
+  const [voiceToken, setVoiceToken] = useState("");
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [chosen, setChosen] = useState([]);
   const [available, setAvailable] = useState(null);
   const [search, setSearch] = useState("");
@@ -43,6 +45,7 @@ export default function HomeAssistantPanel({ theme: T }) {
         setUrl(s.url || "");
         setDashboardUrl(s.dashboardUrl || "");
         setControlEnabled(Boolean(s.controlEnabled));
+        setVoiceEnabled(Boolean(s.voiceEnabled));
         setChosen(s.entities || []);
       }
     } catch (err) { setError(err.message); }
@@ -82,10 +85,14 @@ export default function HomeAssistantPanel({ theme: T }) {
       ...(token.trim() ? { token: token.trim() } : {}),
       dashboardUrl: dashboardUrl.trim() || null,
       controlEnabled,
+      // Omitted when unchanged, so nobody re-pastes this one either.
+      ...(voiceToken.trim() ? { voiceToken: voiceToken.trim() } : {}),
+      voiceEnabled,
       entities: chosen,
       ...extra,
     });
     setToken("");
+    setVoiceToken("");
     await load();
   }
 
@@ -211,6 +218,56 @@ export default function HomeAssistantPanel({ theme: T }) {
                 </span>
               </span>
             </label>
+            <ActionButton theme={T} variant="primary" onClick={() => save()} style={{ marginTop: 8 }}
+              busyLabel="Saving…" doneLabel="Saved">
+              Save
+            </ActionButton>
+          </div>
+
+          {/* Wake-word voice. The cost is stated in the panel rather than the
+              docs, because the person ticking this box is the one taking it on:
+              Home Assistant has no scoped tokens, so the credential a display
+              receives can control the whole instance. A second HA user limits
+              the blame, not the power. */}
+          <div style={card}>
+            <div style={{ fontWeight: 600, color: T.ink, marginBottom: 4 }}>Voice</div>
+            <div style={{ fontSize: 13, color: T.faint, marginBottom: 8 }}>
+              Lets a microphone anywhere in the house set a timer on a screen in another
+              room. Home Assistant does the listening; HouseHub never receives the
+              recording or the words.
+            </div>
+
+            <div style={{
+              fontSize: 13, lineHeight: 1.5, marginBottom: 8, padding: 10, borderRadius: 8,
+              background: "#fdf4e6", border: "1px solid #e6cfa6", color: "#7a4a12",
+            }}>
+              Displays given voice hold a Home Assistant token in the browser, and Home
+              Assistant has no way to limit what a token can do. Make a second Home
+              Assistant user just for this, with <strong>Local access only</strong>, and
+              give voice only to the screens that need it.
+            </div>
+
+            <label style={{ fontSize: 12, color: T.faint }}>
+              HouseHub Voice token {state.voiceConfigured && "(leave blank to keep the current one)"}
+            </label>
+            <input style={input} type="password" value={voiceToken} autoComplete="off"
+                   onChange={(e) => setVoiceToken(e.target.value)}
+                   placeholder={state.voiceConfigured ? "•••••••• unchanged" : "eyJhbGciOi…"} />
+
+            <label style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer" }}>
+              <input type="checkbox" checked={voiceEnabled} style={{ marginTop: 3 }}
+                     disabled={!state.voiceConfigured && !voiceToken.trim()}
+                     onChange={(e) => setVoiceEnabled(e.target.checked)} />
+              <span>
+                <span style={{ fontWeight: 600, color: T.ink }}>Turn on wake-word voice</span>
+                <span style={{ display: "block", fontSize: 13, color: T.faint }}>
+                  {state.voiceConfigured || voiceToken.trim()
+                    ? "Each display also has to be given voice individually, under Displays."
+                    : "Add a token first."}
+                </span>
+              </span>
+            </label>
+
             <ActionButton theme={T} variant="primary" onClick={() => save()} style={{ marginTop: 8 }}
               busyLabel="Saving…" doneLabel="Saved">
               Save

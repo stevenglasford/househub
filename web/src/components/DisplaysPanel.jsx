@@ -291,6 +291,7 @@ export default function DisplaysPanel({ theme: T, me }) {
                   {d.scopes.join(", ")}
                   {d.canWrite && " · can tick things off"}
                   {d.controlDomains?.length > 0 && ` · controls ${d.controlDomains.join(", ")}`}
+                  {d.voiceEnabled && " · listens for the wake word"}
                 </div>
                 {d.expiresAt && (
                   <div style={{ color: T.faint, fontSize: 12 }}>
@@ -321,6 +322,16 @@ export default function DisplaysPanel({ theme: T, me }) {
                   <ActionButton theme={T} variant="primary" onClick={() => activate(d.id)}
                     busyLabel="Activating…" doneLabel="Live">
                     Activate
+                  </ActionButton>
+                )}
+                {d.status === "active" && iAmAdmin && (
+                  <ActionButton theme={T}
+                    onClick={async () => {
+                      await session.updateDisplay(d.id, { voiceEnabled: !d.voiceEnabled });
+                      await refresh();
+                    }}
+                    busyLabel="Saving…" doneLabel="Saved">
+                    {d.voiceEnabled ? "Take away voice" : "Give voice"}
                   </ActionButton>
                 )}
                 {d.status === "active" && d.linkEnc && (

@@ -311,17 +311,27 @@ a console call, so display mode could not be tried from a phone at all.
 
 ---
 
-## The one thing not ready
+## The one thing not ready ✅ *(now built)*
 
-**Wake-word voice needs a server endpoint that does not exist yet.** The client
-half is written and tested (`lib/ha-voice.js`, 9 tests) and `loadVoiceLink()`
-resolves to null on 404, so a server without it simply has no wake-word voice
-rather than an error. Nothing else in this branch depends on it.
+**Wake-word voice needed a server endpoint that did not exist yet.** It exists
+now — `docs/VOICE.md` Part 2 describes what was built: migration `014_ha_voice`,
+`GET /voice` on the member and display routers, the per-display grant, and the
+Settings UI.
 
-What Steven needs is in `docs/VOICE.md`, Part 2. The Home Assistant side —
-Assist pipeline, satellites, sentence and intent YAML — is Ryan's, on his own
-instance, and is **written but untested**: there is a Home Assistant on the
-machine but the YAML has never been run against it.
+Worth recording how long it hid. `loadVoiceLink()` resolves to null on *any*
+failure, which is right for a household on an older server and is also perfect
+camouflage: the client called a route that was not there and the only symptom
+was a microphone that never appeared. `wiring.test.js` exists to catch exactly
+this and did not, because it only read paths written as literals at the call
+site and `loadVoiceLink()` picks its path into a variable first. That test now
+follows a variable to its declaration; run against the commit before the fix, it
+names both missing routes.
+
+The Home Assistant side — Assist pipeline, satellites, sentence and intent YAML
+— was **written but untested** when this was filed. It has since been run
+against a real instance, which turned up a broken template (`trigger_sentence`
+does not exist, so every stop phrase lost its verb). See the note at the end of
+`docs/VOICE.md` Part 1. A satellite microphone is still untested.
 
 ## What has not been verified in a browser
 

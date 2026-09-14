@@ -159,7 +159,7 @@ householdRouter.get("/:householdId/displays", requireAuth, loadHousehold(), wrap
   const { rows } = await q(
     `SELECT d.id, d.name, d.scopes, d.status, d.expires_at, d.last_seen_at,
             d.created_by, d.created_at, d.activated_at, d.public_key,
-            d.can_write, d.control_domains, d.private_key_enc, d.link_enc,
+            d.can_write, d.control_domains, d.voice_enabled, d.private_key_enc, d.link_enc,
             COALESCE(json_agg(json_build_object('userId', a.user_id, 'decision', a.decision))
                      FILTER (WHERE a.user_id IS NOT NULL), '[]') AS approvals
        FROM displays d
@@ -187,6 +187,7 @@ householdRouter.get("/:householdId/displays", requireAuth, loadHousehold(), wrap
       linkEnc: d.link_enc || null,
     canWrite: d.can_write,
     controlDomains: d.control_domains,
+    voiceEnabled: d.voice_enabled,
     approvals: d.approvals,
     requiredApprovals: required,
   })));
@@ -375,6 +376,10 @@ householdRouter.patch("/:householdId/displays/:id",
       expiresAt: z.string().datetime().nullable().optional(),
       canWrite: z.boolean().optional(),
       controlDomains: z.array(z.enum(["light", "switch", "fan", "cover"])).max(4).optional(),
+      // Whether this screen may fetch the Home Assistant voice token. Off by
+      // default and granted one screen at a time: the token controls the whole
+      // instance, so which screens hold one is the only real control there is.
+      voiceEnabled: z.boolean().optional(),
     }), req.body);
 
     const { rowCount } = await q(
@@ -383,12 +388,14 @@ householdRouter.patch("/:householdId/displays/:id",
               scopes = COALESCE($4::jsonb, scopes),
               expires_at = CASE WHEN $5::boolean THEN $6::timestamptz ELSE expires_at END,
               can_write = COALESCE($7, can_write),
-              control_domains = COALESCE($8::jsonb, control_domains)
+              control_domains = COALESCE($8::jsonb, control_domains),
+              voice_enabled = COALESCE($9, voice_enabled)
         WHERE id = $1 AND household_id = $2 AND status IN ('active','pending','expired')`,
       [req.params.id, req.household.id, body.name ?? null,
        body.scopes ? JSON.stringify(body.scopes) : null,
        Object.prototype.hasOwnProperty.call(body, "expiresAt"), body.expiresAt ?? null,
-       body.canWrite ?? null, body.controlDomains ? JSON.stringify(body.controlDomains) : null]
+       body.canWrite ?? null, body.controlDomains ? JSON.stringify(body.controlDomains) : null,
+       body.voiceEnabled ?? null]
     );
     if (!rowCount) throw notFound();
 
@@ -461,7 +468,7 @@ export async function loadDisplay(req, res, next) {
 
     const { rows } = await q(
       `SELECT d.id, d.household_id, d.name, d.scopes, d.status, d.expires_at,
-              d.can_write, d.control_domains,
+              d.can_write, d.control_domains, d.voice_enabled,
               h.key_epoch, h.status AS household_status
          FROM display_tokens t
          JOIN displays d ON d.id = t.display_id
@@ -508,6 +515,7 @@ publicRouter.get("/bootstrap",
       scopes: req.display.scopes,
       canWrite: req.display.can_write,
       controlDomains: req.display.control_domains,
+      voiceEnabled: req.display.voice_enabled,
       keyEpoch: rows[0].key_epoch,
       expiresAt: req.display.expires_at,
       wrappedKey: {
