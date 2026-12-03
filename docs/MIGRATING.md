@@ -91,9 +91,10 @@ to the right person.
 the aisles at your shop, it arrives in that order.
 
 **The old voice token is not imported.** It was a bearer credential sitting in
-the clear in the old document; those routes now use your normal sign-in, so
-carrying it over would only import a stray secret from the system you are
-leaving.
+the clear in the old document. This server has no such routes — one that took
+what you said would put your words on the server in readable form — so carrying
+it over would only import a stray secret from the system you are leaving. Voice
+goes through your own Home Assistant instead; see [VOICE.md](VOICE.md).
 
 **Nothing is switched on for you.** The chore archive stays off, and phone
 reminders stay off. Both are decisions for the household, not side effects of

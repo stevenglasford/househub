@@ -42,9 +42,10 @@ const LEGACY_LISTS = [
  * Values that must not come across.
  *
  * `apiToken` was a bearer token for the old voice endpoints, sitting in the
- * document in the clear. The rewrite authenticates those routes properly and
- * generates nothing of the kind, so carrying it over would import a credential
- * from a system we are migrating away from precisely because it had none.
+ * document in the clear. The rewrite has no such endpoints -- one that took
+ * what was said would put household words on the server in readable form --
+ * so carrying it over would import a credential that opens nothing, from a
+ * system we are migrating away from precisely because it had none.
  */
 const DROP_KEYS = new Set(["apiToken"]);
 
@@ -220,8 +221,9 @@ export function prepareImport(raw, { unreadable = [], missingWal = false, replay
   if (raw.apiToken) {
     warnings.push({
       level: "info",
-      text: "The old voice-endpoint token was not imported. Those routes now use "
-        + "your normal sign-in, so it is not needed and would only be a stray credential.",
+      text: "The old voice-endpoint token was not imported. This server has no such "
+        + "routes, so it would only be a stray credential. Voice goes through your own "
+        + "Home Assistant instead; see docs/VOICE.md.",
     });
   }
 

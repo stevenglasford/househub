@@ -47,11 +47,13 @@ else follows from it.
 - **Displays** — permanent links for always-on screens, each showing only what
   the admins chose
 - **Home Assistant** — plug your own instance into your household: lights,
-  sensors, and optional control. Lights and blinds work from a shared display;
-  locks never do. See [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md)
-- **Security cameras** — plug in your own [CamWatch](https://github.com/stevenglasford/security):
-  live views, alerts and recordings, with nothing stored here.
-  See [docs/CAMERAS.md](docs/CAMERAS.md)
+  sensors, cameras, and optional control. Lights and blinds work from a shared
+  display; locks never do. See [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md)
+- **Cameras** — from Home Assistant, from your own
+  [CamWatch](https://github.com/stevenglasford/security), or both: stills on
+  Today that refresh every few seconds, and Home Assistant's on the Home tab too.
+  Passed through, never stored here. CamWatch's alerts, recordings and faces are
+  not shown on any screen yet. See [docs/CAMERAS.md](docs/CAMERAS.md)
 - **Devices** — name, group into rooms and reorder everything Home Assistant
   exposes, so the wall display reads like a home rather than an entity registry
 
@@ -155,12 +157,30 @@ so an operator who modifies it can defeat it — self-host if that is your threa
 model. A display device holds the household key even when it renders three
 panels. Removing a member requires a key rotation to be complete.
 
-Verify the claims:
+Verify the claims, from the repository root:
 
 ```bash
-cd server && npm test           # 93 tests: crypto, SSRF, archives, end-to-end
+(cd server && npm test)         # 216 tests: crypto, SSRF, archives, end-to-end
+(cd web && npm test)            # 410 tests: the browser side, encryption included
 node security/pentest/run.js    # 90+ attack probes; exits non-zero on HIGH+
 ```
+
+What each needs:
+
+- **The server suite** needs PostgreSQL, through `DATABASE_URL` (or the `PG*`
+  variables), and **wipes every user and household in it**, with everything
+  that hangs off them — point it at a throwaway database, never a real one. Run it on its own: its files share that
+  database, and two runs at once fail for no reason either can explain. A few
+  CalDAV tests look up `caldav.icloud.com`, so they fail without outbound DNS.
+- **The web suite** needs no database. Eighteen legacy-import tests read a
+  database that `python3` generates first; without Python they skip.
+- **The attack suite**, with no `TARGET` set, starts a temporary server in the
+  same process on a free local port and migrates the database it is given, so it
+  needs PostgreSQL too. `TARGET=https://…` points it at a real deployment
+  instead — only one you run.
+
+Both `npm test` commands pass on Node 20, which `deploy/Dockerfile` ships, and on
+Node 22.
 
 The end-to-end suite asserts the architecture directly — that the database holds
 no plaintext, that a wrapped key cannot be moved between members, that one admin
@@ -216,7 +236,8 @@ Pull requests welcome. Two rules:
    feature seems to need it, it belongs in the client.
 2. **AI inference stays local.** No remote providers, no API keys.
 
-Run `npm test` and `node security/pentest/run.js` before opening a PR.
+Run `npm test` in `server/` and in `web/`, and `node security/pentest/run.js`,
+before opening a PR.
 
 ## Licence
 

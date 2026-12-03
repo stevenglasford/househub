@@ -164,7 +164,19 @@ const ROUTES = [
   [/\/displays$/, () => []],
   [/\/proposals$/, () => []],
   [/\/integrations$/, () => []],
+  // The link a display would get from the server's voice endpoint. Off unless
+  // set with __hub.voice(url, token), which lets the sandbox subscribe to a
+  // real Home Assistant before any server hands one out.
+  [/\/home\/voice$/, () => sandboxVoiceLink()],
 ];
+
+const VOICE_KEY = "househub.sandbox.voice";
+function sandboxVoiceLink() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VOICE_KEY) || "null");
+    return v && v.url && v.token ? { url: v.url, token: v.token, enabled: true } : null;
+  } catch { return null; }
+}
 
 export async function request(method, path) {
   await tick(null, 50);
@@ -270,7 +282,21 @@ export const listCameras = none;
 export const cameraAlerts = none;
 export const cameraSnapshotUrl = () => "";
 export const cameraStreamUrl = () => "";
-export const cameraUrl = () => "";
+/* Two Home Assistant cameras, so the Home tab and the Today cameras row have
+   something to show. A drawn still stands in for a snapshot. */
+const SANDBOX_CAMERAS = [
+  { entityId: "camera.front_door", name: "Front door", domain: "camera", state: "idle", sky: "#9CC3D5", ground: "#6E8B5E" },
+  { entityId: "camera.back_garden", name: "Back garden", domain: "camera", state: "idle", sky: "#C9B8D8", ground: "#557A46" },
+];
+const still = (c) => "data:image/svg+xml," + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">` +
+  `<rect width="320" height="110" fill="${c.sky}"/><rect y="110" width="320" height="70" fill="${c.ground}"/>` +
+  `<text x="12" y="24" font-family="monospace" font-size="13" fill="#fff">${c.name.toUpperCase()} · SANDBOX</text></svg>`);
+export const cameraUrl = (id) => {
+  const c = SANDBOX_CAMERAS.find((x) => x.entityId === id);
+  // The trailing "#" makes the "?t=N" refresh suffix a fragment, not SVG text.
+  return c ? `${still(c)}#` : "";
+};
 
 export const listIntegrations = none;
 export const erasurePreview = async () => ({
@@ -303,9 +329,12 @@ export const decideProposal = ok;
 export const markProposalApplied = ok;
 export const withdrawProposal = ok;
 
-export const homeEntities = none;
+export const homeEntities = async () => SANDBOX_CAMERAS.map(({ sky, ground, ...e }) => e);
 export const homeControl = ok;
-export const homeDevices = async () => ({ entities: [], groups: [], rooms: [] });
+export const homeDevices = async () => {
+  const entities = SANDBOX_CAMERAS.map(({ sky, ground, ...e }) => e);
+  return { entities, groups: [{ room: null, entities }], rooms: [] };
+};
 export const saveHomeDevices = ok;
 
 /* ----------------------------------------------------------------- console --- */
@@ -327,6 +356,12 @@ if (typeof window !== "undefined") {
     },
     isDisplay: () => asDisplay,
     doc: readDoc,
+    /** Subscribe to a Home Assistant for voice commands, or pass nothing to stop. Reloads. */
+    voice: (url, token) => {
+      if (url && token) localStorage.setItem(VOICE_KEY, JSON.stringify({ url, token }));
+      else localStorage.removeItem(VOICE_KEY);
+      location.reload();
+    },
     // Edit the document by hand, e.g. __hub.set(d => { d.chores = []; })
     set: (fn) => { const d = readDoc(); fn(d); writeDoc(d); location.reload(); },
   };

@@ -5,7 +5,7 @@ import {
   Clock, Sun, Coffee, Moon, Sparkles, Users, Link2, Upload,
   RefreshCw, CalendarDays, Lock, Repeat, ChefHat, ShoppingCart,
   Cloud, CloudRain, CloudSnow, CloudLightning, CloudFog, CloudDrizzle,
-  Thermometer, MapPin, StickyNote, PartyPopper, Hourglass, Mic, Copy, ListChecks,
+  Thermometer, MapPin, StickyNote, PartyPopper, Hourglass, Mic, ListChecks,
   ArrowLeftRight,
   Video, Lightbulb, LockKeyhole, DoorOpen, ExternalLink, Sofa,
   MessageCircle, Hammer, Wallet, History, Archive, ShoppingBag, CopyPlus, Utensils,
@@ -8332,6 +8332,41 @@ const SECTION_TABS = [
   { id: "server", label: "Server", Icon: Wrench },
 ];
 
+/**
+ * CamWatch, folded away unless it is in use.
+ *
+ * Cameras now come from Home Assistant for most households, so a full
+ * "Cameras" panel beside Home Assistant read as the place to set them up and
+ * was the wrong one. CamWatch stays for anyone who runs it: a connected
+ * household sees its panel exactly as before, everyone else sees one line.
+ */
+function CamWatchField({ T }) {
+  const [connected, setConnected] = useState(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    session.cameraConfig()
+      .then((s) => { if (live) setConnected(!!s?.connected); })
+      .catch(() => { if (live) setConnected(false); });
+    return () => { live = false; };
+  }, []);
+
+  if (connected === null) return null;
+  if (connected || open) {
+    return (
+      <Field label="CamWatch cameras">
+        <CamerasPanel theme={T} />
+      </Field>
+    );
+  }
+  return (
+    <button type="button" onClick={() => setOpen(true)} className="tapfade"
+      style={{ color: T.faint, fontSize: 13, background: "none", border: "none", padding: "2px 0 14px", textAlign: "left" }}>
+      Cameras come from Home Assistant. Using a separate CamWatch system instead? Connect it here ›
+    </button>
+  );
+}
+
 export function SettingsModal({ data, update, saveNow, syncCalendars, close, currentUser }) {
   const [name, setName] = useState(data.householdName || "Our Home");
   const [section, setSection] = useState("household");
@@ -8520,9 +8555,7 @@ export function SettingsModal({ data, update, saveNow, syncCalendars, close, cur
         <Field label="Devices">
           <DevicesPanel theme={T} />
         </Field>
-        <Field label="Cameras">
-          <CamerasPanel theme={T} />
-        </Field>
+        <CamWatchField T={T} />
         <Field label="Two-way calendar sync">
           <CaldavPanel theme={T} iAmAdmin={currentUser?.role === "admin"}
             collectEvents={(calId) => eventsForSync(data, calId)} />
@@ -8538,7 +8571,7 @@ export function SettingsModal({ data, update, saveNow, syncCalendars, close, cur
       {section === "evening" && (
         <>
           <CheckInSettings data={data} update={update} />
-          <VoiceSettings data={data} />
+          <VoiceSettings />
         </>
       )}
 
@@ -8649,69 +8682,38 @@ function PeopleSettings({ data, update }) {
   );
 }
 
-function VoiceSettings({ data }) {
-  const token = data.apiToken || "";
-  const [copied, setCopied] = useState("");
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://hub.example.com";
-  const url = `${origin}/api/voice/grocery`;
-
-  const copy = async (text, what) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(what);
-      setTimeout(() => setCopied(""), 1800);
-    } catch (e) {
-      setCopied("failed");
-    }
-  };
-
-  const Row = ({ label, value, what, mono }) => (
-    <div className="mb-3">
-      <div style={{ color: T.sub, fontSize: 12, fontWeight: 700, letterSpacing: 0.4 }} className="uppercase mb-1.5">{label}</div>
-      <div className="flex items-center gap-2">
-        <code className="flex-1 min-w-0 px-3 py-2.5 rounded-xl truncate"
-          style={{ background: T.panelAlt, border: `1px solid ${T.line}`, fontSize: mono ? 12.5 : 14, color: T.ink }}>
-          {value}
-        </code>
-        <button onClick={() => copy(value, what)} className="tapfade rounded-xl px-3 py-2.5 shrink-0"
-          style={{ background: copied === what ? T.brand : T.panel, color: copied === what ? "#fff" : T.sub, border: `1px solid ${copied === what ? T.brand : T.line}` }}>
-          {copied === what ? "Copied" : <Copy size={16} />}
-        </button>
-      </div>
-    </div>
-  );
+/**
+ * What voice can do here, said plainly.
+ *
+ * This used to set up a Siri Shortcut against /api/voice/grocery, a route of
+ * the old single-household server that this one does not have: every request
+ * failed. It is not coming back, because a route that takes what you said
+ * would put the household's words on this server in readable form, which is
+ * the one thing the design rules out. Voice from Siri and Home Assistant goes
+ * through the household's own Home Assistant instead; see docs/VOICE.md.
+ */
+function VoiceSettings() {
+  const hasMic = typeof window !== "undefined"
+    && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
   return (
     <div>
-      <div className="rounded-2xl p-4 mb-4" style={{ background: T.brandSoft }}>
-        <p style={{ fontSize: 14, color: T.brandInk, lineHeight: 1.55 }}>
-          Add to the grocery list by voice with an Apple Shortcut: <b>“Hey Siri, add to grocery list.”</b>
-          Siri asks what to add, you say it, and it lands here — aisle guessed automatically.
+      <div className="rounded-2xl p-4 mb-3" style={{ background: T.panelAlt, border: `1px solid ${T.line}` }}>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>The microphone on Today</div>
+        <p style={{ fontSize: 13.5, color: T.ink, lineHeight: 1.55 }}>
+          {hasMic
+            ? "This browser offers speech recognition, so Today has a microphone button. "
+            : "This browser does not offer speech recognition, so there is no microphone button here. "}
+          Where there is one, tap it and say “set a timer for ten minutes for the pasta”, or
+          “add a task for Sam to ring the plumber”.
         </p>
       </div>
-
-      <Row label="Endpoint" value={url} what="url" mono />
-      <Row label="Token" value={token} what="token" mono />
-
-      <div className="rounded-2xl p-4 mb-4" style={{ background: T.panelAlt, border: `1px solid ${T.line}` }}>
-        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 8 }}>Build the Shortcut</div>
-        <ol style={{ color: T.ink, fontSize: 13.5, lineHeight: 1.7, paddingLeft: 18, margin: 0 }}>
-          <li>Open <b>Shortcuts</b> → <b>+</b> → name it <b>Add to grocery list</b>.</li>
-          <li>Add action <b>Ask for Input</b> — type Text, prompt “What should I add?”</li>
-          <li>Add action <b>Get Contents of URL</b>, paste the endpoint above.</li>
-          <li>Expand it: Method <b>POST</b>, Headers add <code>Authorization</code> = <code>Bearer {token ? "…" : "TOKEN"}</code>, Request Body <b>JSON</b>.</li>
-          <li>In the JSON body add one text field named <code>text</code>, value = the <b>Provided Input</b> variable.</li>
-          <li>Optional: add <b>Show Result</b> with the <code>spoken</code> value so Siri reads back what it added.</li>
-        </ol>
-      </div>
-
-      <div className="rounded-2xl p-4" style={{ background: "#E86A4C10", border: "1px solid #E86A4C33" }}>
-        <div style={{ fontWeight: 700, fontSize: 14, color: "#B4442A", marginBottom: 6 }}>Before using this away from home</div>
-        <p style={{ fontSize: 13, color: T.ink, lineHeight: 1.55 }}>
-          The token only protects these voice endpoints — the rest of the app still has no login.
-          To add items from the store, reach the server over a private network (Tailscale or a VPN)
-          rather than opening it to the whole internet. Treat the token like a password; anyone
-          holding it can add to your lists.
+      <div className="rounded-2xl p-4" style={{ background: T.panelAlt, border: `1px solid ${T.line}` }}>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>Siri and Home Assistant</div>
+        <p style={{ fontSize: 13.5, color: T.ink, lineHeight: 1.55 }}>
+          Commands from Siri or Home Assistant’s microphones reach this screen through your own
+          Home Assistant, never through this server. That needs a part of the server HouseHub does
+          not have yet, so for now they do nothing here. How to set it up is in docs/VOICE.md.
         </p>
       </div>
     </div>

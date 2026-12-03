@@ -70,6 +70,44 @@ export const textOf = (eventData) =>
   String(eventData?.text || eventData?.command || eventData?.transcript || "").trim();
 
 /**
+ * Whether an event carries a command in fields rather than a sentence.
+ *
+ * A Siri Shortcut has already asked "what's the task?" and "who's it for?" as
+ * separate questions, so it can send them as separate fields -- and a field
+ * cannot be misparsed the way a sentence can. Free text still works; this is
+ * the better path when the sender can use it.
+ *
+ *   { task: "Ring the plumber", person: "Sam" }       person may be "later"
+ *   { timer: "10 minutes", label: "pasta" }           or timer: 600 (seconds)
+ */
+export const isStructured = (eventData) =>
+  Boolean(String(eventData?.task ?? "").trim() || String(eventData?.timer ?? "").trim());
+
+/**
+ * A row id for something a relayed command creates, the same on every screen.
+ *
+ * Every screen that hears one broadcast must write the same row, so the merge
+ * collapses them -- hence Home Assistant's context id. But one automation or
+ * script run gives every event it fires the same context id, so the id alone
+ * would make "Bins out" and "Feed the cat" from one run the same row, and the
+ * second would vanish. The command's own content is folded in: the same
+ * command heard twice is one row, two different commands are two.
+ *
+ * Returns "" when the event had no context id, and the caller then makes an
+ * ordinary random id, as for a command spoken at the screen.
+ */
+export function relayKey(eventId, text, fields = {}) {
+  if (!eventId) return "";
+  const canon = JSON.stringify([
+    String(text || ""), fields.task ?? "", fields.person ?? "", fields.when ?? "",
+    fields.timer ?? "", fields.label ?? "", fields.display ?? fields.target ?? "",
+  ]);
+  let h = 5381;
+  for (let i = 0; i < canon.length; i++) h = ((h * 33) ^ canon.charCodeAt(i)) >>> 0;
+  return `${eventId}-${h.toString(36)}`;
+}
+
+/**
  * Hold a subscription to one household's Home Assistant.
  *
  * `makeSocket` is injected so this can be driven by a fake in tests; in the app
@@ -124,7 +162,14 @@ export function connectVoice({
         const data = msg.event?.data || {};
         if (!isForThisScreen(data, screenName)) return;
         const text = textOf(data);
-        if (text) { try { onCommand && onCommand(text, data); } catch (e) { /* caller's problem */ } }
+        /* Home Assistant stamps every event with a context id. It is passed on
+           so that every screen that hears one broadcast command can give what
+           it creates the same id -- which the document merge then collapses to
+           one row, instead of one task per listening screen. */
+        const eventId = String(msg.event?.context?.id || "");
+        if (text || isStructured(data)) {
+          try { onCommand && onCommand(text, data, { eventId }); } catch (e) { /* caller's problem */ }
+        }
       }
     };
 

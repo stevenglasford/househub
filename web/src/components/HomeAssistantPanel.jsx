@@ -279,7 +279,7 @@ export default function HomeAssistantPanel({ theme: T }) {
               <div>
                 <div style={{ fontWeight: 600, color: T.ink }}>What to show</div>
                 <div style={{ fontSize: 12, color: T.faint }}>
-                  {chosen.length ? `${chosen.length} chosen` : "Nothing chosen yet — the Home tab stays hidden"}
+                  {chosen.length ? `${chosen.length} chosen` : "Nothing chosen yet — everything Home Assistant has will show"}
                 </div>
               </div>
               <button style={btn(false)} disabled={busy === "entities"} onClick={loadEntities}>

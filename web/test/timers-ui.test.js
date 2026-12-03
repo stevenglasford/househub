@@ -31,7 +31,11 @@ if (ready) {
     { pretendToBeVisual: true, url: "http://localhost/" });
   for (const k of ["window", "document", "navigator", "HTMLElement", "Node", "Event",
                    "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) {
-    if (dom.window[k] !== undefined) globalThis[k] = dom.window[k];
+    /* defineProperty, not assignment: Node 21+ gives globalThis a read-only
+       `navigator`, and assigning to it throws before a single test runs. */
+    if (dom.window[k] !== undefined) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+    }
   }
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 }
@@ -212,6 +216,80 @@ test("the microphone is offered only where the browser has one", needs, async ()
   await act(async () => { root.unmount(); });
 });
 
+test("a spoken task never silences a running timer, parsed or not", needs, async () => {
+  // Found in review: to-do phrasings the task grammar missed fell through to
+  // the stop parser, whose "clear" and "off" quietly silenced the pasta.
+  const { TimerBar } = await bundle("src/components/TimersPanel.jsx", ["TimerBar"]);
+  const React = (await import("react")).default;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+
+  let say = "";
+  class FakeRec {
+    start() { setTimeout(() => {
+      const r = [{ transcript: say }]; r.isFinal = true;
+      this.onresult && this.onresult({ results: [r] });
+      this.onend && this.onend();
+    }, 0); }
+    stop() {} abort() {}
+  }
+  dom.window.SpeechRecognition = FakeRec;
+  const root = createRoot(mountPoint());
+  try {
+    const now = Date.now();
+    const { box, update } = makeDoc([TM.newTimer({ id: "p", label: "Pasta", durationMs: mins(12), now })]);
+    box.data.people = [{ id: "p-sam", name: "Sam" }];
+    box.data.tasks = [];
+    const render = async () => act(async () => {
+      root.render(React.createElement(TimerBar, { data: box.data, update, T }));
+    });
+    await render();
+    const mic = () => [...dom.window.document.querySelectorAll("button")]
+      .find((b) => (b.getAttribute("aria-label") || "").includes("voice"));
+    /* Stopping a timer that is still counting marks it silenced and leaves it
+       counting, so its state alone cannot tell "stopped" from "untouched". */
+    const untouched = (t) => TM.timerState(t) === "running" && !t.silencedAt;
+    const speak = async (text) => {
+      say = text;
+      await act(async () => { mic().click(); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+      await render();
+    };
+
+    await speak("add the clear the gutters thing to the to-do pile");
+    assert.ok(untouched(box.data.timers[0]), "the pasta timer is untouched");
+    assert.equal(box.data.tasks.length, 0);
+    assert.match(dom.window.document.body.textContent, /Couldn.t tell what the task was/);
+
+    await speak("put turn off the outside tap on the list");
+    assert.ok(untouched(box.data.timers[0]), "an 'add'/'put' sentence is never a stop command");
+
+    // and a timer that mentions a to-do still starts, as it does on beta
+    await speak("set a timer for 20 minutes to do homework");
+    assert.equal(box.data.timers.length, 2, "the homework timer started");
+    assert.ok(untouched(box.data.timers[0]));
+
+    // a new timer with a stop word in it is a new timer, not a stop (this
+    // silenced the pasta and started nothing on beta)
+    await speak("set a timer for 10 minutes to turn off the oven");
+    assert.equal(box.data.timers.length, 3, "the oven timer started");
+    assert.ok(untouched(box.data.timers[0]), "and the pasta is untouched");
+
+    await speak("add a task for sam to clear the gutters");
+    assert.ok(untouched(box.data.timers[0]), "still untouched");
+    assert.deepEqual(box.data.tasks.map((t) => [t.title, t.personId]), [["Clear the gutters", "p-sam"]]);
+    assert.match(dom.window.document.body.textContent, /Added task Clear the gutters · Sam/);
+
+    // and, last, a real stop command still stops
+    await speak("stop the pasta timer");
+    assert.ok(box.data.timers[0].silencedAt > 0, "stop still works");
+  } finally {
+    // Unmount even on failure: a mounted TimerBar's ticking keeps the run alive.
+    await act(async () => { root.unmount(); });
+    delete dom.window.SpeechRecognition;
+  }
+});
+
 /* ------------------------------------------------- history, in one place --- */
 // Ryan: "merge the To-do history and the Chores history/log/archive from the
 // settings into one reports or history section in the to-dos tab."
@@ -304,7 +382,8 @@ test("every settings section is reachable, and nothing was dropped", needs, asyn
     ["Household", ["Household name", "People"]],
     ["Screens", ["Display mode", "Sticky notes on Today", "Per-person summary on Today",
                  "Extra row on Today", "Displays"]],
-    ["Connections", ["Home Assistant", "Devices", "Cameras", "Two-way calendar sync", "AI"]],
+    ["Connections", ["Home Assistant", "Devices", "CamWatch", "Two-way calendar sync", "AI"]],
+    ["Evening", ["The microphone on Today", "Siri and Home Assistant"]],
     ["Record", ["Archive"]],
     ["Account & data", ["Staying signed in", "Your data", "Import from the old HouseHub",
                         "Account", "Reset everything"]],
@@ -316,6 +395,10 @@ test("every settings section is reachable, and nothing was dropped", needs, asyn
       assert.ok(text().includes(f), `"${f}" went missing from the ${section} section`);
     }
   }
+
+  // The old Siri grocery panel pointed at a route this server does not have.
+  await goTo("Evening");
+  assert.doesNotMatch(text(), /voice\/grocery|Get Contents of URL/, "the dead Siri grocery set-up is gone");
 
   // And the destructive one is not on every screen.
   await goTo("Household");

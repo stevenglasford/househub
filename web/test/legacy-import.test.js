@@ -48,8 +48,8 @@ test("a JSON file is read as the older data.json store", () => {
 
 test("the voice-endpoint token is never imported", () => {
   // It was a bearer credential sitting in the clear in the old document. The
-  // rewrite authenticates those routes properly, so carrying it over would
-  // import a secret from the system we are leaving because it had none.
+  // rewrite has no such routes, so carrying it over would import a secret that
+  // opens nothing, from the system we are leaving because it had none.
   const { doc } = readLegacyJson('{"apiToken":"sekrit","householdName":"X"}');
   assert.equal("apiToken" in doc, false);
 });

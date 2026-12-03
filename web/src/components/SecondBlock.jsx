@@ -14,7 +14,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import * as session from "../lib/session.js";
 import { suggestDateIdea } from "../lib/checkin.js";
-import { BLOCK_KINDS, PICKABLE, secondBlockFor, isInherited } from "../lib/second-block.js";
+import { BLOCK_KINDS, PICKABLE, secondBlockFor, isInherited, pickedFrom } from "../lib/second-block.js";
 
 /* The shape of this setting lives in lib/second-block.js so it can be tested
    without a DOM; re-exported here so existing importers are unaffected. */
@@ -163,38 +163,77 @@ function BlockDateJar({ data, update, T }) {
   );
 }
 
-/** Live camera stills from the household's CamWatch. */
+/**
+ * Every camera this screen may show on Today, from either source.
+ *
+ * Home Assistant cameras come from the devices view, not the raw entity list,
+ * because that is where the household's own names and "Hide from the Home tab
+ * and displays" are applied; reading the raw list put hidden cameras on the
+ * hallway tablet under Home Assistant's names. CamWatch cameras come from
+ * CamWatch, for households that run it -- the Today row was the only place
+ * CamWatch cameras appeared, so dropping it would have dropped CamWatch.
+ *
+ * Each source fails on its own: a household with only one of them connected
+ * gets an error from the other, which must not empty the row.
+ */
+function loadCameras() {
+  const ha = session.homeDevices()
+    .then((d) => (d?.entities || [])
+      .filter((e) => e.domain === "camera")
+      .map((e) => ({ id: e.entityId, name: e.name, source: "ha", url: () => session.cameraUrl(e.entityId) })))
+    .catch(() => []);
+  const camwatch = session.listCameras()
+    .then((cs) => (cs || [])
+      .map((c) => ({ id: c.id, name: c.name, source: "camwatch", url: () => session.cameraSnapshotUrl(c.id) })))
+    .catch(() => []);
+  return Promise.all([ha, camwatch]).then(([a, b]) => [...a, ...b]);
+}
+
+const NO_CAMERAS = () => (session.isDisplay()
+  ? "No cameras to show on this screen."
+  : "No cameras yet. Choose some in Settings → Home Assistant, or connect CamWatch.");
+const PICKED_GONE = "The cameras chosen for this row are not available right now.";
+
 function BlockCamera({ picks, T }) {
   const [cameras, setCameras] = useState(null);
   const [tick, setTick] = useState(0);
 
+  /* The list is re-read, not just the stills: a camera hidden in Settings has
+     to leave a tablet that has been running for a week, and a Home Assistant
+     that was down when the tablet woke must not leave the row empty for good. */
   useEffect(() => {
-    session.listCameras().then(setCameras).catch(() => setCameras([]));
+    let live = true;
+    const load = () => loadCameras().then((cs) => { if (live) setCameras(cs); });
+    load();
+    const list = setInterval(load, 30000);
     const t = setInterval(() => setTick((n) => n + 1), 4000);
-    return () => clearInterval(t);
+    return () => { live = false; clearInterval(list); clearInterval(t); };
   }, []);
 
   if (!cameras) return <p style={{ color: T.faint, fontSize: 13 }}>Loading cameras…</p>;
-  const shown = picks.length ? cameras.filter((c) => picks.includes(c.id)) : cameras;
+  const { shown, missing } = pickedFrom(cameras, picks);
   if (!shown.length) {
-    return <p style={{ color: T.faint, fontSize: 13 }}>No cameras. Connect CamWatch in Settings.</p>;
+    return <p style={{ color: T.faint, fontSize: 13 }}>{missing ? PICKED_GONE : NO_CAMERAS()}</p>;
   }
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(200px,1fr))", gap: 8 }}>
-      {shown.slice(0, 6).map((c) => (
-        <div key={c.id} style={{ borderRadius: 10, overflow: "hidden", background: "#1B1720", aspectRatio: "16/9", position: "relative" }}>
-          <img
-            src={`${session.cameraSnapshotUrl(c.id)}${session.cameraSnapshotUrl(c.id).includes("?") ? "&" : "?"}t=${tick}`}
-            alt={c.name}
-            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-          />
-          <div style={{
-            position: "absolute", left: 0, right: 0, bottom: 0, padding: "4px 8px",
-            background: "linear-gradient(transparent,#0009)", color: "#fff", fontSize: 12, fontWeight: 700,
-          }}>{c.name}</div>
-        </div>
-      ))}
+      {shown.slice(0, 6).map((c) => {
+        const url = c.url();
+        return (
+          <div key={`${c.source}:${c.id}`} style={{ borderRadius: 10, overflow: "hidden", background: "#1B1720", aspectRatio: "16/9", position: "relative" }}>
+            <img
+              src={`${url}${url.includes("?") ? "&" : "?"}t=${tick}`}
+              alt={c.name}
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+            <div style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, padding: "4px 8px",
+              background: "linear-gradient(transparent,#0009)", color: "#fff", fontSize: 12, fontWeight: 700,
+            }}>{c.name}</div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -204,8 +243,11 @@ function BlockDevices({ picks, T }) {
   const [entities, setEntities] = useState(null);
   const [error, setError] = useState(null);
 
+  /* The devices view, not the raw entity list, for the same reason as the
+     cameras: it is where the household's names and "Hide" are applied, and a
+     hidden light must neither show on Today nor be switchable from it. */
   const load = useCallback(() => {
-    session.homeEntities().then(setEntities).catch(() => setEntities([]));
+    session.homeDevices().then((d) => setEntities(d?.entities || [])).catch(() => setEntities([]));
   }, []);
   useEffect(() => { load(); const t = setInterval(load, 6000); return () => clearInterval(t); }, [load]);
 
@@ -280,19 +322,22 @@ export default function SecondBlock({ data, update, filter, theme: T }) {
  * An empty selection still means "all", which keeps the row working for anyone
  * who never opens this and matches what the block already did.
  */
-function PickList({ kind, picks, onToggle, T }) {
+function PickList({ kind, picks, onToggle, onClear, T }) {
   const [options, setOptions] = useState(null);
 
   useEffect(() => {
     let live = true;
     const done = (list) => { if (live) setOptions(list); };
     if (kind === "camera") {
-      session.listCameras()
-        .then((cs) => done((cs || []).map((c) => ({ id: c.id, name: c.name }))))
-        .catch(() => done([]));
+      /* The same list the row draws from, so a camera can only be chosen if
+         the row could show it. Labelled by source only when both are present. */
+      loadCameras().then((cs) => {
+        const both = cs.some((c) => c.source === "ha") && cs.some((c) => c.source === "camwatch");
+        done(cs.map((c) => ({ id: c.id, name: both && c.source === "camwatch" ? `${c.name} (CamWatch)` : c.name })));
+      });
     } else {
-      session.homeEntities()
-        .then((es) => done((es || [])
+      session.homeDevices()
+        .then((d) => done((d?.entities || [])
           .filter((e) => ["light", "switch", "fan", "cover"].includes(e.domain))
           .map((e) => ({ id: e.entityId, name: e.name }))))
         .catch(() => done([]));
@@ -305,16 +350,27 @@ function PickList({ kind, picks, onToggle, T }) {
     return (
       <p style={{ color: T.faint, fontSize: 12 }}>
         {kind === "camera"
-          ? "No cameras yet. Connect CamWatch in Settings."
+          ? "No cameras yet. Choose some in Settings → Home Assistant, or connect CamWatch."
           : "No devices yet. Connect Home Assistant in Settings."}
       </p>
     );
   }
 
+  const { live, missing } = pickedFrom(options, picks);
   return (
     <div style={{ width: "100%" }}>
-      <div style={{ color: T.faint, fontSize: 12, marginBottom: 4 }}>
-        {picks.length ? `Showing ${picks.length} of ${options.length}` : "Showing all — tap to choose"}
+      <div style={{ color: missing ? "#8a3d12" : T.faint, fontSize: 12, marginBottom: 4 }}>
+        {missing
+          ? "None of the chosen ones are available — tap to choose again"
+          : live.length ? `Showing ${live.length} of ${options.length}` : "Showing all — tap to choose"}
+        {/* Without this, a selection whose last live pick is unticked keeps its
+            stale ids and the row shows nothing, with no way back to "all". */}
+        {picks.length > 0 && onClear && (
+          <button type="button" onClick={onClear} className="tapfade"
+            style={{ marginLeft: 8, color: T.brand, fontWeight: 700, background: "none", border: "none", padding: 0, fontSize: 12 }}>
+            Show all
+          </button>
+        )}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
         {options.map((o) => {
@@ -352,6 +408,11 @@ export function SecondBlockSettings({ data, update, theme: T, people }) {
         [filterId]: { kind, picks: prev.kind === kind ? prev.picks : [] },
       },
     };
+  });
+
+  const clearPicks = (filterId) => update((d) => {
+    const prev = secondBlockFor(d, filterId);
+    return { ...d, secondBlock: { ...(d.secondBlock || {}), [filterId]: { kind: prev.kind, picks: [] } } };
   });
 
   const togglePick = (filterId, id) => update((d) => {
@@ -397,6 +458,7 @@ export function SecondBlockSettings({ data, update, theme: T, people }) {
               kind={secondBlockFor(data, id).kind}
               picks={secondBlockFor(data, id).picks}
               onToggle={(pid) => togglePick(id, pid)}
+              onClear={() => clearPicks(id)}
               T={T}
             />
           )}

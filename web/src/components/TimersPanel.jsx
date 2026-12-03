@@ -25,9 +25,24 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { Play, Pause, Plus, X, RotateCcw, Mic, Timer as TimerIcon } from "lucide-react";
 import * as TM from "../lib/timers.js";
 import { parseDuration, parseTimerCommand, parseStopCommand, matchTimerByName } from "../lib/timer-voice.js";
-import { connectVoice } from "../lib/ha-voice.js";
+import { parseTaskCommand, taskFromCommand, taskFromFields } from "../lib/task-voice.js";
+import { uid } from "../lib/document.js";
+import { connectVoice, relayKey } from "../lib/ha-voice.js";
 import * as session from "../lib/session.js";
 import { loadVoiceLink } from "../api.js";
+
+/* A sentence that starts by adding something is never a stop command, however
+   many "clear"s and "off"s it contains: "add turn off the tap to the to-do
+   pile" must not silence the pasta. Keyed on the opening verb rather than on
+   the word "task", which also turns up in ordinary timers ("set a timer for 20
+   minutes to do homework"). */
+const LEAD = "^\\W*(?:(?:hey|ok|okay)\\s+)?(?:(?:house\\s*hub|hub|house)[\\s,]+)?(?:(?:please|can you|could you|would you)\\s+)*";
+const ADDING = new RegExp(`${LEAD}(?:add|put|create|make|new)\\b`, "i");
+/* Nor is one that starts by setting a timer: "set a timer for 10 minutes to
+   turn off the oven" has an "off" in it, and on beta it silenced the pasta
+   and started nothing. A stop command starts with its stop word. */
+const STARTING = new RegExp(`${LEAD}(?:set|start)\\b`, "i");
+const TASK_WORD = /\b(?:tasks?|to[\s-]?dos?)\b/i;
 
 /* Quick durations, in minutes. Chosen for a kitchen rather than for round
    numbers: 3 is tea, 12 is pasta, 25 is a pomodoro and a tray of vegetables. */
@@ -131,7 +146,7 @@ function useSatelliteVoice(onCommand) {
         token: link.token,
         screenName: session.snapshot().displayName || "",
         onState: setState,
-        onCommand: (text) => cb.current && cb.current(text),
+        onCommand: (text, data, meta) => cb.current && cb.current(text, data, meta),
       });
     })();
     return () => { dead = true; conn && conn.close(); };
@@ -239,7 +254,8 @@ function AddTimer({ T, onAdd, onClose, voice }) {
           hint here is true of both. */}
       {voice?.supported && (
         <p style={{ color: T.faint, fontSize: 11.5, marginTop: 8, lineHeight: 1.45 }}>
-          Or hold the microphone and say “set a timer for ten minutes for the pasta”.
+          Or tap the microphone and say “set a timer for ten minutes for the pasta”,
+          or “add a task to ring the plumber for Sam”.
         </p>
       )}
     </div>
@@ -265,10 +281,15 @@ export function TimerBar({ data, update, T, personId = "" }) {
   const [openId, setOpenId] = useState(null);
   const active = TM.activeTimers(data, now);
 
-  const add = useCallback((ms, label) => update((d) => ({
-    ...d,
-    timers: [...(d.timers || []), TM.newTimer({ label, durationMs: ms, personId, now: Date.now() })],
-  })), [update, personId]);
+  /* An id is passed only for a command that came from Home Assistant, where
+     every listening screen hears the same event and must write the same row.
+     Skipping one that is already here covers the screen that loses the race;
+     the merge covers the two that write at once. */
+  const add = useCallback((ms, label, id) => update((d) => (
+    id && (d.timers || []).some((t) => t.id === id) ? d : {
+      ...d,
+      timers: [...(d.timers || []), TM.newTimer({ label, durationMs: ms, personId, now: Date.now(), id })],
+    })), [update, personId]);
 
   const apply = useCallback((id, fn) => update((d) => ({
     ...d,
@@ -279,12 +300,45 @@ export function TimerBar({ data, update, T, personId = "" }) {
     ...d, timers: (d.timers || []).filter((t) => t.id !== id),
   })), [update]);
 
-  /* Voice. A spoken instruction is either "start one" or "stop one", and the
-     stop check runs first: "cancel the pasta timer" contains no duration, but
-     "stop the 10 minute one" does, and reading that as a new timer would be a
-     genuinely annoying way to fail. */
-  const handleSpoken = useCallback((text) => {
-    const stopCmd = parseStopCommand(text);
+  /* A task added by voice, shown with an undo. A misheard timer runs out on
+     its own; a misheard task sits on the list until somebody deletes it, so
+     the one-tap way back matters more here than it does for timers. */
+  const [addedTask, setAddedTask] = useState(null);
+  useEffect(() => {
+    if (!addedTask) return undefined;
+    const t = setTimeout(() => setAddedTask(null), 10000);
+    return () => clearTimeout(t);
+  }, [addedTask]);
+
+  const addTask = useCallback((cmd, id) => {
+    const people = data?.people || [];
+    const who = cmd.assigned === "self" ? personId : cmd.personId;
+    /* A relayed command another screen already wrote is not news here: no
+       toast, so no Undo pointing at a row this screen did not add. */
+    if (id && (data?.tasks || []).some((t) => t.id === id)) return;
+    const task = taskFromCommand({ ...cmd, personId: who }, id ? () => id : uid);
+    update((d) => ((d.tasks || []).some((t) => t.id === task.id) ? d
+      : { ...d, tasks: [...(d.tasks || []), task] }));
+    setAddedTask({ id: task.id, title: task.title, who: people.find((p) => p.id === who)?.name || "" });
+  }, [data, update, personId]);
+
+  const undoTask = useCallback(() => {
+    if (!addedTask) return;
+    update((d) => ({ ...d, tasks: (d.tasks || []).filter((t) => t.id !== addedTask.id) }));
+    setAddedTask(null);
+  }, [addedTask, update]);
+
+  /* Voice. A spoken instruction is "add a task", "stop one", or "start one",
+     checked in that order. Tasks go first because they need the word "task"
+     to be recognised at all, while the stop check is loose on purpose: "add a
+     task to clear the gutters" contains "clear", and must not silence a
+     timer. Stop then runs before start: "cancel the pasta timer" contains no
+     duration, but "stop the 10 minute one" does, and reading that as a new
+     timer would be a genuinely annoying way to fail. */
+  const handleSpoken = useCallback((text, id) => {
+    const taskCmd = parseTaskCommand(text, data?.people || []);
+    if (taskCmd) { addTask(taskCmd, id); return; }
+    const stopCmd = ADDING.test(text) || STARTING.test(text) ? null : parseStopCommand(text);
     if (stopCmd) {
       const live = TM.activeTimers({ timers }, Date.now());
       if (stopCmd.all) { live.forEach((t) => apply(t.id, TM.silenceTimer)); return; }
@@ -295,14 +349,38 @@ export function TimerBar({ data, update, T, personId = "" }) {
       return;
     }
     const cmd = parseTimerCommand(text);
-    if (cmd) add(cmd.durationMs, cmd.label);
-  }, [timers, apply, add]);
+    if (cmd) { add(cmd.durationMs, cmd.label, id); return; }
+    /* Asked to add a task, and neither a task nor a timer came of it: say so,
+       rather than a silence that reads as "done". */
+    if (ADDING.test(text) && TASK_WORD.test(text)) setAddedTask({ failed: true });
+  }, [timers, apply, add, data, addTask]);
 
   /* Both microphones run the same handler. A command heard at the screen and
      one heard by a satellite in the next room are the same instruction, and
      giving them separate paths is how they end up behaving differently. */
   const voice = useVoice({ onResult: handleSpoken });
-  const satellite = useSatelliteVoice(handleSpoken);
+  /* From Home Assistant: fields when the sender split the question up (a Siri
+     Shortcut does), a sentence otherwise. Either way the event's own id
+     becomes the row's id -- see `add`. */
+  const handleRelayed = useCallback((text, fields = {}, { eventId = "" } = {}) => {
+    const key = relayKey(eventId, text, fields);
+    const id = (kind) => (key ? `ha-${kind}-${key}` : undefined);
+    if (String(fields.task ?? "").trim()) {
+      const cmd = taskFromFields(fields, data?.people || []);
+      if (cmd) addTask(cmd, id("task"));
+      return;
+    }
+    if (String(fields.timer ?? "").trim()) {
+      const raw = fields.timer;
+      const ms = typeof raw === "number" || /^\d+$/.test(String(raw).trim())
+        ? Number(raw) * 1000
+        : parseDuration(String(raw));
+      if (ms && ms > 0) add(ms, String(fields.label || ""), id("timer"));
+      return;
+    }
+    handleSpoken(text, id("cmd"));
+  }, [data, addTask, add, handleSpoken]);
+  const satellite = useSatelliteVoice(handleRelayed);
 
   const open = active.find((t) => t.id === openId) || null;
 
@@ -314,7 +392,7 @@ export function TimerBar({ data, update, T, personId = "" }) {
 
       {voice.supported && (
         <button onClick={() => (voice.listening ? voice.stop() : voice.start())} className="tapfade"
-          aria-label={voice.listening ? "Stop listening" : "Set a timer by voice"}
+          aria-label={voice.listening ? "Stop listening" : "Set a timer or add a task by voice"}
           style={{
             flex: "0 0 auto", background: voice.listening ? "#7a1c12" : T.panelAlt,
             border: `1px solid ${voice.listening ? "#7a1c12" : T.line}`, borderRadius: 999,
@@ -356,6 +434,28 @@ export function TimerBar({ data, update, T, personId = "" }) {
           padding: "6px 10px", fontSize: 12.5, color: voice.error ? "#c2564a" : T.faint, maxWidth: 320,
         }}>
           {voice.error || `“${voice.heard}”`}
+        </div>
+      )}
+
+      {addedTask && (
+        <div role="status" style={{
+          position: "absolute", bottom: "100%", right: 12, marginBottom: voice.heard || voice.error ? 40 : 6, zIndex: 41,
+          background: T.panel, border: `1px solid ${T.brand}`, borderRadius: 10,
+          padding: "7px 10px", fontSize: 13, color: T.ink, maxWidth: 360,
+          display: "flex", alignItems: "center", gap: 10, boxShadow: "0 6px 20px rgba(0,0,0,.18)",
+        }}>
+          {addedTask.failed ? (
+            <span>Couldn’t tell what the task was. Try “add a task to …”.</span>
+          ) : (
+            <>
+              <span>
+                Added task <b>{addedTask.title}</b>
+                <span style={{ color: T.faint }}>{addedTask.who ? ` · ${addedTask.who}` : " · nobody yet"}</span>
+              </span>
+              <button onClick={undoTask} className="tapfade"
+                style={{ color: T.brand, fontWeight: 700, background: "none", border: "none", padding: 0 }}>Undo</button>
+            </>
+          )}
         </div>
       )}
 
